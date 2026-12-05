@@ -1042,7 +1042,8 @@ static void render_frame(const rb_item_t *items, int count,
                             "%s───────────────────────────────────────────────────────────────────────%s\n",
                             ANSI_BOLD, ANSI_RESET);
     off += (size_t)snprintf(buf + off, buf_cap - off,
-                            "  %s↑↓/j/k%s move  %sspace%s toggle  %senter%s restore  %sescape%s cancel  %sctrl+c%s quit\n",
+                            "  %s↑↓/j/k%s move  %sspace%s toggle  %sShift+Space%s toggle group  %senter%s restore  %sescape%s cancel  %sctrl+c%s quit\n",
+                            ANSI_BOLD, ANSI_RESET,
                             ANSI_BOLD, ANSI_RESET,
                             ANSI_BOLD, ANSI_RESET,
                             ANSI_BOLD, ANSI_RESET,
@@ -1170,7 +1171,8 @@ static int render_inline_frame(const rb_item_t *items, int count,
                             "%s───────────────────────────────────────────────────────────────────────%s\n",
                             ANSI_BOLD, ANSI_RESET);
     off += (size_t)snprintf(buf + off, buf_cap - off,
-                            "  %s↑↓/j/k%s move  %sspace%s toggle  %senter%s restore  %sescape%s cancel  %sctrl+c%s quit\n",
+                            "  %s↑↓/j/k%s move  %sspace%s toggle  %sShift+Space%s toggle group  %senter%s restore  %sescape%s cancel  %sctrl+c%s quit\n",
+                            ANSI_BOLD, ANSI_RESET,
                             ANSI_BOLD, ANSI_RESET,
                             ANSI_BOLD, ANSI_RESET,
                             ANSI_BOLD, ANSI_RESET,
@@ -1312,6 +1314,50 @@ end_loop:
     return cancelled ? -1 : selector;
 }
 
+/* Select or deselect all items in the same group (tag) as the item at 'selector'.
+ * Toggles: if all items in the group are already selected, deselect them all.
+ * Returns the new selected_count. */
+static int toggle_group_selection(rb_item_t *items, interactive_item_t *state,
+                                   int count, int selector, int selected_count) {
+    char tag = items[selector].tag;
+    if (tag == 0) {
+        /* No group — nothing to do for untagged items. */
+        return selected_count;
+    }
+
+    /* Check if all items in this group are already selected. */
+    int all_selected = 1;
+    int group_size = 0;
+    for (int i = 0; i < count; i++) {
+        if (items[i].tag == tag) {
+            group_size++;
+            if (!state[i].selected) {
+                all_selected = 0;
+            }
+        }
+    }
+
+    if (all_selected && group_size > 0) {
+        /* Deselect all items in this group. */
+        for (int i = 0; i < count; i++) {
+            if (items[i].tag == tag) {
+                state[i].selected = 0;
+                selected_count--;
+            }
+        }
+    } else {
+        /* Select all items in this group. */
+        for (int i = 0; i < count; i++) {
+            if (items[i].tag == tag && !state[i].selected) {
+                state[i].selected = 1;
+                selected_count++;
+            }
+        }
+    }
+
+    return selected_count;
+}
+
 /* Inline-mode interactive restore.
  * Renders at the current cursor position instead of alternate screen. */
 static int interactive_restore_inline(rb_item_t *items, int count,
@@ -1393,7 +1439,30 @@ static int interactive_restore_inline(rb_item_t *items, int count,
         /* Read keypress. */
         int ch = _getch();
 
-        if (ch == 0 || ch == 0xe0) {
+        if (ch == ' ') {
+            /* Shift+Space — select/deselect entire group.
+             * Plain Space toggles individual item; Shift+Space toggles the group.
+             * Detect Shift via GetKeyState on the Shift key (virtual key 0x10). */
+            SHORT shift_state = GetKeyState(VK_SHIFT);
+            if (shift_state & 0x80) {
+                /* Shift is held — toggle group selection. */
+                selected_count = toggle_group_selection(items, state, count,
+                                                         selector, selected_count);
+            } else {
+                /* Plain Space — toggle individual item. */
+                if (state[selector].selected) {
+                    state[selector].selected = 0;
+                    selected_count--;
+                } else {
+                    state[selector].selected = 1;
+                    selected_count++;
+                }
+            }
+        } else if (ch == 0) {
+            /* Ctrl+Space — select/deselect entire group. */
+            selected_count = toggle_group_selection(items, state, count,
+                                                     selector, selected_count);
+        } else if (ch == 0xe0) {
             /* Extended key (arrow keys, etc.). */
             int ext = _getch();
             switch (ext) {
@@ -1431,15 +1500,6 @@ static int interactive_restore_inline(rb_item_t *items, int count,
                     goto end_loop;
                 case '\r': case '\n':  /* Enter */
                     goto end_loop;
-                case ' ':  /* Space */
-                    if (state[selector].selected) {
-                        state[selector].selected = 0;
-                        selected_count--;
-                    } else {
-                        state[selector].selected = 1;
-                        selected_count++;
-                    }
-                    break;
                 case 'j': case 'J':
                     if (selector < count - 1) selector++;
                     break;
@@ -1593,7 +1653,30 @@ static int interactive_restore(rb_item_t *items, int count,
         /* Read keypress. */
         int ch = _getch();
 
-        if (ch == 0 || ch == 0xe0) {
+        if (ch == ' ') {
+            /* Shift+Space — select/deselect entire group.
+             * Plain Space toggles individual item; Shift+Space toggles the group.
+             * Detect Shift via GetKeyState on the Shift key (virtual key 0x10). */
+            SHORT shift_state = GetKeyState(VK_SHIFT);
+            if (shift_state & 0x80) {
+                /* Shift is held — toggle group selection. */
+                selected_count = toggle_group_selection(items, state, count,
+                                                         selector, selected_count);
+            } else {
+                /* Plain Space — toggle individual item. */
+                if (state[selector].selected) {
+                    state[selector].selected = 0;
+                    selected_count--;
+                } else {
+                    state[selector].selected = 1;
+                    selected_count++;
+                }
+            }
+        } else if (ch == 0) {
+            /* Ctrl+Space — select/deselect entire group. */
+            selected_count = toggle_group_selection(items, state, count,
+                                                     selector, selected_count);
+        } else if (ch == 0xe0) {
             /* Extended key (arrow keys, etc.). */
             int ext = _getch();
             switch (ext) {
@@ -1631,15 +1714,6 @@ static int interactive_restore(rb_item_t *items, int count,
                     goto end_loop;
                 case '\r': case '\n':  /* Enter */
                     goto end_loop;
-                case ' ':  /* Space */
-                    if (state[selector].selected) {
-                        state[selector].selected = 0;
-                        selected_count--;
-                    } else {
-                        state[selector].selected = 1;
-                        selected_count++;
-                    }
-                    break;
                 case 'j': case 'J':
                     if (selector < count - 1) selector++;
                     break;
