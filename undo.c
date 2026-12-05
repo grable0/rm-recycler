@@ -66,11 +66,16 @@ static int g_quiet_mode = 0;
 #define ANSI_UNDER  "\x1b[4m"
 
 #ifdef UNDO_INTERACTIVE_MODE
-/* Background color codes for interactive mode. */
-#define ANSI_BG_WHITE   "\x1b[107m"  /* bright white background */
-#define ANSI_BG_DARK_GRAY "\x1b[100m"  /* dark gray background */
-#define ANSI_FG_BLACK   "\x1b[30m"   /* black foreground */
-#define ANSI_BG_RESET   "\x1b[49m"   /* reset background */
+/* Interactive mode color scheme — named by semantic purpose.
+ * Change these to adjust the look in one place. */
+
+/* Selector (cursor position) — light gray background, dark text */
+#define SCHEME_SELECTOR_BG   "\x1b[48;5;250m\x1b[30m"
+/* Selected items — dark gray background, light text */
+#define SCHEME_SELECTED_BG   "\x1b[48;5;235m\x1b[39m"
+/* Reset backgrounds / foregrounds */
+#define SCHEME_RESET_BG      "\x1b[49m"
+#define SCHEME_RESET_FG      "\x1b[39m"
 #endif
 
 /* One color per group (26 groups max, A-Z).
@@ -957,21 +962,23 @@ static void render_frame(const rb_item_t *items, int count,
         int idx = *start + i;
         const char *bg = NULL;
         if ((int)idx == selector) {
-            bg = ANSI_BG_WHITE ANSI_FG_BLACK;
+            bg = SCHEME_SELECTOR_BG;
         } else if (state[idx].selected) {
-            bg = ANSI_BG_DARK_GRAY ANSI_FG_BLACK;
+            bg = SCHEME_SELECTED_BG;
         }
         if (bg) off += (size_t)snprintf(buf + off, buf_cap - off, "%s", bg);
 
         char *size_str = human_size(items[idx].size);
         char *disp_time = format_display_time(&items[idx].deleted);
-        const char *tag_color = (color_enabled() && items[idx].tag)
+        /* Selector line uses its own scheme — no tag color, no bold. */
+        int is_selector = (idx == selector);
+        const char *tag_color = (!is_selector && color_enabled() && items[idx].tag)
                                     ? group_color(items[idx].tag) : NULL;
 
         if (tag_color) off += (size_t)snprintf(buf + off, buf_cap - off, "%s", tag_color);
 
-        /* Index — bold when color enabled, %-3d for alignment. */
-        if (color_enabled()) {
+        /* Index — bold when color enabled (not on selector line). */
+        if (color_enabled() && !is_selector) {
             off += (size_t)snprintf(buf + off, buf_cap - off,
                                     ANSI_BOLD "#%-3d" ANSI_BOLD_OFF,
                                     (int)(items[idx].index + 1));
@@ -980,7 +987,7 @@ static void render_frame(const rb_item_t *items, int count,
                                     "#%-3d", (int)(items[idx].index + 1));
         }
         /* Fixed-width columns: size %10s, time %-19s. Colorize when item has tag. */
-        if (color_enabled() && items[idx].tag) {
+        if (color_enabled() && items[idx].tag && tag_color) {
             off += (size_t)snprintf(buf + off, buf_cap - off,
                                     " %s%10s    %s%-19s",
                                     tag_color, size_str ? size_str : "N/A",
@@ -994,7 +1001,7 @@ static void render_frame(const rb_item_t *items, int count,
 
         /* Tag column — pad to fixed width for alignment. */
         if (items[idx].tag) {
-            if (color_enabled()) {
+            if (color_enabled() && tag_color) {
                 off += (size_t)snprintf(buf + off, buf_cap - off,
                                         " " ANSI_BOLD "%s#%c" ANSI_BOLD_OFF,
                                         tag_color, items[idx].tag);
@@ -1018,7 +1025,7 @@ static void render_frame(const rb_item_t *items, int count,
         truncate_path(items[idx].path, path_buf, sizeof(path_buf),
                       avail_width, prefix_chars);
 
-        if (color_enabled() && items[idx].tag) {
+        if (color_enabled() && items[idx].tag && tag_color) {
             off += (size_t)snprintf(buf + off, buf_cap - off,
                                     "   %s%s", tag_color, path_buf);
             off += (size_t)snprintf(buf + off, buf_cap - off, ANSI_RESET);
@@ -1092,21 +1099,23 @@ static int render_inline_frame(const rb_item_t *items, int count,
         int idx = *start + i;
         const char *bg = NULL;
         if ((int)idx == selector) {
-            bg = ANSI_BG_WHITE ANSI_FG_BLACK;
+            bg = SCHEME_SELECTOR_BG;
         } else if (state[idx].selected) {
-            bg = ANSI_BG_DARK_GRAY ANSI_FG_BLACK;
+            bg = SCHEME_SELECTED_BG;
         }
         if (bg) off += (size_t)snprintf(buf + off, buf_cap - off, "%s", bg);
 
         char *size_str = human_size(items[idx].size);
         char *disp_time = format_display_time(&items[idx].deleted);
-        const char *tag_color = (color_enabled() && items[idx].tag)
+        /* Selector line uses its own scheme — no tag color, no bold. */
+        int is_selector = (idx == selector);
+        const char *tag_color = (!is_selector && color_enabled() && items[idx].tag)
                                     ? group_color(items[idx].tag) : NULL;
 
         if (tag_color) off += (size_t)snprintf(buf + off, buf_cap - off, "%s", tag_color);
 
-        /* Index — bold when color enabled, %-3d for alignment. */
-        if (color_enabled()) {
+        /* Index — bold when color enabled (not on selector line). */
+        if (color_enabled() && !is_selector) {
             off += (size_t)snprintf(buf + off, buf_cap - off,
                                     ANSI_BOLD "#%-3d" ANSI_BOLD_OFF,
                                     (int)(items[idx].index + 1));
@@ -1115,7 +1124,7 @@ static int render_inline_frame(const rb_item_t *items, int count,
                                     "#%-3d", (int)(items[idx].index + 1));
         }
         /* Fixed-width columns: size %10s, time %-19s. Colorize when item has tag. */
-        if (color_enabled() && items[idx].tag) {
+        if (color_enabled() && items[idx].tag && tag_color) {
             off += (size_t)snprintf(buf + off, buf_cap - off,
                                     " %s%10s    %s%-19s",
                                     tag_color, size_str ? size_str : "N/A",
@@ -1129,7 +1138,7 @@ static int render_inline_frame(const rb_item_t *items, int count,
 
         /* Tag column — pad to fixed width for alignment. */
         if (items[idx].tag) {
-            if (color_enabled()) {
+            if (color_enabled() && tag_color) {
                 off += (size_t)snprintf(buf + off, buf_cap - off,
                                         " " ANSI_BOLD "%s#%c" ANSI_BOLD_OFF,
                                         tag_color, items[idx].tag);
@@ -1152,7 +1161,7 @@ static int render_inline_frame(const rb_item_t *items, int count,
         truncate_path(items[idx].path, path_buf, sizeof(path_buf),
                       avail_width, prefix_chars);
 
-        if (color_enabled() && items[idx].tag) {
+        if (color_enabled() && items[idx].tag && tag_color) {
             off += (size_t)snprintf(buf + off, buf_cap - off,
                                     "   %s%s", tag_color, path_buf);
             off += (size_t)snprintf(buf + off, buf_cap - off, ANSI_RESET);
@@ -1242,7 +1251,7 @@ static int interactive_select_match(rb_item_t *items, int count,
         for (int i = 0; i < count; i++) {
             const char *bg = NULL;
             if (i == selector) {
-                bg = ANSI_BG_WHITE ANSI_FG_BLACK;
+                bg = SCHEME_SELECTOR_BG;
             }
             if (bg) printf("%s", bg);
 
