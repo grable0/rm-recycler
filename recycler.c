@@ -33,7 +33,7 @@ static const char *basename(const char *path) {
     buf[sizeof(buf) - 1] = '\0';
 
     char *dot = strrchr(buf, '.');
-    if (dot && strcmp(dot, ".exe") == 0) {
+    if (dot && _stricmp(dot, ".exe") == 0) {
         *dot = '\0';
     }
     return buf;
@@ -74,7 +74,18 @@ int main(int argc, char *argv[]) {
 
     /* Subcommand mode: first argument is the subcommand. */
     if (argc < 2) {
-        print_usage();
+        fprintf(stderr,
+                "recycler — unified recycle bin manager\n"
+                "\n"
+                "Usage: recycler <subcommand> [options] [arguments]\n"
+                "\n"
+                "Subcommands:\n"
+                "  rm       Move files to the Recycle Bin\n"
+                "  rmdir    Move directories to the Recycle Bin\n"
+                "  undo     Restore items from the Recycle Bin\n"
+                "  empty    Empty the Recycle Bin\n"
+                "\n"
+                "Run 'recycler <subcommand> -h' for subcommand help.\n");
         return 1;
     }
 
@@ -109,6 +120,6 @@ int main(int argc, char *argv[]) {
     }
 
     /* Unknown subcommand. */
-    printf("recycler: '%s': unknown subcommand\n", subcmd);
+    fprintf(stderr, "recycler: '%s': unknown subcommand\n", subcmd);
     return 1;
 }

@@ -10,7 +10,8 @@
 /**
  * Checks if a directory is empty (contains no files other than "." and "..").
  * @param path The path to the directory.
- * @return 1 if empty, 0 otherwise.
+ * @return 1 if empty, 0 if not empty, -1 if the contents could not be
+ *         inspected (the caller must not delete the directory).
  */
 int is_dir_empty(const char *path) {
     WIN32_FIND_DATAA findData;
@@ -20,7 +21,11 @@ int is_dir_empty(const char *path) {
 
     HANDLE hFind = FindFirstFileA(search_path, &findData);
     if (hFind == INVALID_HANDLE_VALUE) {
-        return 1;
+        DWORD err = GetLastError();
+        if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) {
+            return 1;  /* genuinely empty (or vanished) */
+        }
+        return -1;     /* could not inspect — caller must not delete */
     }
 
     int empty = 1;
@@ -31,8 +36,18 @@ int is_dir_empty(const char *path) {
         }
     } while (FindNextFileA(hFind, &findData));
 
+    DWORD err = GetLastError();  /* capture before FindClose overwrites it */
     FindClose(hFind);
-    return empty;
+
+    if (!empty) {
+        return 0;
+    }
+    /* The loop only ends without a break when FindNextFileA failed;
+     * anything other than end-of-list is an inspection error. */
+    if (err != ERROR_NO_MORE_FILES) {
+        return -1;
+    }
+    return 1;
 }
 
 /**
@@ -71,9 +86,10 @@ int get_parent_path(const char *path, char *parent_path, size_t buffer_size) {
 int remove_dir_logic(const char *path, int recursive_parent, int permanent_delete, int ignore_non_empty) {
     DWORD dwAttrib = GetFileAttributesA(path);
     if (dwAttrib == INVALID_FILE_ATTRIBUTES) {
-        if (!ignore_non_empty) {
-            fprintf(stderr, "rmdir: cannot remove '%s': No such file or directory\n", path);
-        }
+        /* A missing directory is always an error, even with
+         * --ignore-fail-on-non-empty (that flag only silences the
+         * non-empty failure). */
+        fprintf(stderr, "rmdir: cannot remove '%s': No such file or directory\n", path);
         return 1;
     }
 
@@ -82,7 +98,14 @@ int remove_dir_logic(const char *path, int recursive_parent, int permanent_delet
         return 1;
     }
 
-    if (!is_dir_empty(path)) {
+    int emptiness = is_dir_empty(path);
+    if (emptiness == -1) {
+        /* Contents unreadable: never delete, even with
+         * --ignore-fail-on-non-empty. */
+        fprintf(stderr, "rmdir: '%s': cannot read directory contents\n", path);
+        return 1;
+    }
+    if (emptiness == 0) {
         if (!ignore_non_empty) {
             fprintf(stderr, "rmdir: '%s': Directory not empty\n", path);
             return 1;
@@ -106,6 +129,12 @@ int remove_dir_logic(const char *path, int recursive_parent, int permanent_delet
     if (recursive_parent) {
         char parent[MAX_PATH];
         if (get_parent_path(path, parent, MAX_PATH)) {
+            /* Stop at a drive root (e.g. "C:") — never recurse past it,
+             * even though GetFileAttributesA("C:") can succeed. */
+            size_t plen = strlen(parent);
+            if (plen == 2 && parent[1] == ':') {
+                return 0;
+            }
             return remove_dir_logic(parent, recursive_parent, permanent_delete, ignore_non_empty);
         }
     }

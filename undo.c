@@ -398,21 +398,27 @@ static void assign_tags(rb_item_t *items, int count, const char *granularity) {
                 }
                 if (!dup) {
                     /* Dynamic growth for group indices (fix 5.4). */
+                    int grow_failed = 0;
                     if (group_tail->count >= group_tail->indices_cap) {
-                        group_tail->indices_cap *= 2;
                         int *new_indices = (int *)realloc(group_tail->indices,
-                                                          sizeof(int) * (size_t)group_tail->indices_cap);
+                                          sizeof(int) * (size_t)group_tail->indices_cap * 2);
                         if (new_indices == NULL) {
-                            free(group_tail->indices);
-                            group_tail->indices = NULL;
-                            group_tail->indices_cap = 0;
-                            group_tail->count = 0;
-                            continue;
+                            /* Cannot grow this group. Leave it intact (realloc
+                             * does not free the original block on failure) and
+                             * give item i its own group below instead of
+                             * dropping it — every item must land in exactly
+                             * one group. */
+                            grow_failed = 1;
+                        } else {
+                            group_tail->indices = new_indices;
+                            group_tail->indices_cap *= 2;
                         }
-                        group_tail->indices = new_indices;
                     }
-                    group_tail->indices[group_tail->count++] = i;
-                    continue;
+                    if (!grow_failed) {
+                        group_tail->indices[group_tail->count++] = i;
+                        continue;
+                    }
+                    /* grow_failed: fall through to start a new group. */
                 }
             }
         }
@@ -420,8 +426,16 @@ static void assign_tags(rb_item_t *items, int count, const char *granularity) {
         /* Start a new group (either first item, different time, different base dir,
          * or duplicate path within the current group). */
         rb_group_node_t *grp = (rb_group_node_t *)malloc(sizeof(rb_group_node_t));
+        if (grp == NULL) {
+            goto bail;
+        }
+        int *grp_indices = (int *)malloc(sizeof(int) * 4);
+        if (grp_indices == NULL) {
+            free(grp);
+            goto bail;
+        }
         grp->indices_cap = 4;
-        grp->indices = (int *)malloc(sizeof(int) * 4);
+        grp->indices = grp_indices;
         grp->count = 0;
         grp->next = NULL;
         if (group_tail)
@@ -447,26 +461,36 @@ static void assign_tags(rb_item_t *items, int count, const char *granularity) {
     /* Flatten groups back into the items array using a temp buffer to avoid
      * in-place overlap corruption, then re-index. */
     rb_item_t *flat = (rb_item_t *)malloc((size_t)count * sizeof(rb_item_t));
-    int dst = 0;
-    for (rb_group_node_t *g = group_head; g; g = g->next) {
-        for (int k = 0; k < g->count; k++) {
-            flat[dst] = items[g->indices[k]];
-            flat[dst].index = (DWORD)dst;
-            dst++;
+    if (flat != NULL) {
+        int dst = 0;
+        for (rb_group_node_t *g = group_head; g; g = g->next) {
+            for (int k = 0; k < g->count; k++) {
+                flat[dst] = items[g->indices[k]];
+                flat[dst].index = (DWORD)dst;
+                dst++;
+            }
+        }
+        /* Copy back all items (every item was placed in a group). */
+        memcpy(items, flat, (size_t)count * sizeof(rb_item_t));
+        free(flat);
+    }
+    /* If the temp buffer allocation failed, skip the reorder/re-index: items
+     * keep their tags and current order. Callers re-sort by time and reassign
+     * sequential indices afterwards, so this degrades safely. */
+
+bail:
+    /* Free all temporary structures. The OOM bail-out path above reaches
+     * this without having tagged or flattened, leaving items untouched. */
+    {
+        rb_group_node_t *g = group_head;
+        while (g) {
+            rb_group_node_t *next = g->next;
+            free(g->indices);
+            free(g);
+            g = next;
         }
     }
-    /* Copy back all items (every item was placed in a group). */
-    memcpy(items, flat, (size_t)count * sizeof(rb_item_t));
-    free(flat);
-
-    /* Free all temporary structures. */
-    rb_group_node_t *g = group_head;
-    while (g) {
-        rb_group_node_t *next = g->next;
-        free(g->indices);
-        free(g);
-        g = next;
-    }
+    return;
 }
 
 /* ------------------------------------------------------------------ */
@@ -861,7 +885,8 @@ static int get_console_size(COORD *size, COORD *cursor) {
 static void truncate_path(const char *path, char *buf, size_t buf_len,
                           int avail, int prefix_len) {
     if (path == NULL) {
-        snprintf(buf, buf_len, "%s", path);
+        /* Do not pass a NULL pointer to %s (undefined behavior). */
+        snprintf(buf, buf_len, "(null)");
         return;
     }
 
@@ -1468,9 +1493,10 @@ static int interactive_restore_inline(rb_item_t *items, int count,
                 }
             }
         } else if (ch == 0) {
-            /* Ctrl+Space — select/deselect entire group. */
-            selected_count = toggle_group_selection(items, state, count,
-                                                     selector, selected_count);
+            /* 0 is a prefix byte for some keys (e.g. Ctrl+Space in some
+             * terminals, F1-F10 in ANSI mode). Consume and ignore the second
+             * byte so the console input buffer stays in sync. */
+            (void)_getch();
         } else if (ch == 0xe0) {
             /* Extended key (arrow keys, etc.). */
             int ext = _getch();
@@ -1682,9 +1708,10 @@ static int interactive_restore(rb_item_t *items, int count,
                 }
             }
         } else if (ch == 0) {
-            /* Ctrl+Space — select/deselect entire group. */
-            selected_count = toggle_group_selection(items, state, count,
-                                                     selector, selected_count);
+            /* 0 is a prefix byte for some keys (e.g. Ctrl+Space in some
+             * terminals, F1-F10 in ANSI mode). Consume and ignore the second
+             * byte so the console input buffer stays in sync. */
+            (void)_getch();
         } else if (ch == 0xe0) {
             /* Extended key (arrow keys, etc.). */
             int ext = _getch();
@@ -2261,6 +2288,12 @@ static int restore_item_by_shell_item(IShellItem *pItem, const char *path) {
                     free(wnew);
                     continue;
                 }
+            } else {
+                /* Could not build the full path to test for a collision.
+                 * Skip this candidate rather than risk overwriting an
+                 * existing file with an unchecked move. */
+                free(wnew);
+                continue;
             }
 
             int mret = move_item_to_folder(pItem, pDestFolder, wnew);
@@ -2433,16 +2466,34 @@ static int do_restore(rb_item_t *items, int count, const char **args, int arg_co
         int match_capacity = 256;
         int *match_indices = (int *)malloc(sizeof(int) * (size_t)match_capacity);
         int match_count = 0;
+        if (match_indices == NULL) {
+            fprintf(stderr, "undo: out of memory\n");
+            any_failed = 1;
+            continue;
+        }
+        int match_oom = 0;
         for (int i = 0; i < count; i++) {
             if (rb_item_matches_path(&items[i], arg)) {
                 if (match_count >= match_capacity) {
+                    /* Grow only after a successful realloc; on failure stop
+                     * collecting so we never write past match_capacity. */
+                    int *tmp = (int *)realloc(match_indices, sizeof(int) * (size_t)match_capacity * 2);
+                    if (tmp == NULL) {
+                        fprintf(stderr, "undo: out of memory\n");
+                        match_oom = 1;
+                        break;
+                    }
+                    match_indices = tmp;
                     match_capacity *= 2;
-                    int *tmp = (int *)realloc(match_indices, sizeof(int) * (size_t)match_capacity);
-                    if (tmp) match_indices = tmp;
                 }
                 match_indices[match_count] = i;
                 match_count++;
             }
+        }
+        if (match_oom) {
+            free(match_indices);
+            any_failed = 1;
+            continue;
         }
 
         if (match_count == 0) {
