@@ -35,25 +35,24 @@ recycler: CFLAGS += -DRECYCLER_UNIFIED
 recycler: recycler.o rm.o rmdir.o undo.o empty.o utils.o
 
 # --- install ---------------------------------------------------------------
-# Windows has no standard install directory, so PREFIX is required.
-# DESTDIR is an optional staging root prepended to PREFIX (GNU convention):
+# Windows has no standard install directory, so PREFIX is required:
 #   make install PREFIX=C:/tools/recycler
-#   make UNIFIED=1 install PREFIX=/c/tools/recycler DESTDIR=/tmp/stage
+#   make UNIFIED=1 install PREFIX=C:/tools/recycler
 INSTALL_TOOL = recycler
 INSTALL_LINKS = rm rmdir undo empty
-INSTALLDIR = $(DESTDIR)$(PREFIX)/bin
+INSTALLDIR = $(PREFIX)/bin
 
 install: all
 	@if [ -z "$(PREFIX)" ]; then \
 	  printf "make install: PREFIX is required (Windows has no default install dir)\n" >&2; \
-	  printf "usage: make [UNIFIED=1] PREFIX=<dir> [DESTDIR=<staging dir>] install\n" >&2; \
+	  printf "usage: make [UNIFIED=1] PREFIX=<dir> install\n" >&2; \
 	  exit 1; \
 	fi
 	@eval installdir="$(INSTALLDIR)"; \
 	installdir="$${installdir/#\~/$$HOME}"; \
-	mkdir -p "$$installdir"; \
+	mkdir -p "$$installdir" || exit 1; \
 	if [ "$(UNIFIED)" = "1" ]; then \
-	  cp -f "./$(INSTALL_TOOL).exe" "$${installdir}/"; \
+	  cp -f "./$(INSTALL_TOOL).exe" "$${installdir}/" || exit 1; \
 	  echo "installed $${installdir}/$(INSTALL_TOOL).exe"; \
 		for t in $(INSTALL_LINKS); do \
 		  ln -sf "$${installdir}/$(INSTALL_TOOL).exe" "$${installdir}/$$t.exe" 2>/dev/null \
@@ -76,7 +75,7 @@ install: all
 uninstall:
 	@if [ -z "$(PREFIX)" ]; then \
 	  printf "make uninstall: PREFIX is required (Windows has no default install dir)\n" >&2; \
-	  printf "usage: make [UNIFIED=1] PREFIX=<dir> [DESTDIR=<staging dir>] uninstall\n" >&2; \
+	  printf "usage: make [UNIFIED=1] PREFIX=<dir> uninstall\n" >&2; \
 	  exit 1; \
 	fi
 	@eval installdir="$(INSTALLDIR)"; \
@@ -97,8 +96,8 @@ help:
   empty        builds standalone 'empty' recycle bin tool\n\
   recycler     builds unified multi-tool binary\n\
 \n\
-  install      install tools to PREFIX/bin (PREFIX required; DESTDIR optional)\n\
-  uninstall    uninstall tools from PREFIX/bin (PREFIX required; DESTDIR optional)\n\
+  install      install tools to PREFIX/bin (PREFIX required)\n\
+  uninstall    uninstall tools from PREFIX/bin (PREFIX required)\n\
 \n\
 options:\n\
   INTERACTIVE=$(INTERACTIVE)           enables interactive mode for 'undo'\n\

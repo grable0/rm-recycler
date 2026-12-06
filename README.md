@@ -50,13 +50,6 @@ make PREFIX=C:/tools/recycler install              # standalone tools
 make UNIFIED=1 PREFIX=C:/tools/recycler install    # recycler.exe + subtool links
 ```
 
-`DESTDIR` is an optional staging root prepended to `PREFIX` (useful for
-packaging):
-
-```bash
-make PREFIX=/tools/recycler DESTDIR=C:/staging install
-```
-
 For the unified build, `rm.exe`, `rmdir.exe`, `undo.exe` and `empty.exe` are
 symlinks to `recycler.exe` (falling back to hard links, then copies, where
 symlink creation is not permitted). The dispatcher recognises which tool to run
@@ -65,7 +58,7 @@ from the name it was invoked as, so all three forms behave identically.
 ### Uninstalling
 
 `make uninstall` removes the installed tools from the same `$(PREFIX)/bin`
-directory — pass the same `PREFIX` (and `DESTDIR`) used at install time, and
+directory — pass the same `PREFIX` used at install time, and
 the same build mode (`UNIFIED=1` also removes `recycler.exe`):
 
 ```bash
