@@ -2580,7 +2580,11 @@ static int do_restore(rb_item_t *items, int count, const char **args, int arg_co
 /* main.                                                              */
 /* ------------------------------------------------------------------ */
 
+#ifdef RECYCLER_UNIFIED
+int undo_main(int argc, char *argv[]) {
+#else
 int main(int argc, char *argv[]) {
+#endif
     /* fix 1.2: check CoInitialize return value. */
     HRESULT hr = CoInitialize(NULL);
     if (FAILED(hr)) {

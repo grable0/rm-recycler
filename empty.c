@@ -83,7 +83,11 @@ static int do_empty_recycle_bin(void) {
 /* main.                                                              */
 /* ------------------------------------------------------------------ */
 
+#ifdef RECYCLER_UNIFIED
+int empty_main(int argc, char *argv[]) {
+#else
 int main(int argc, char *argv[]) {
+#endif
 	int rc = 0;
 
 	// Parse command-line options manually (only 2 short/long pairs).

@@ -1,19 +1,9 @@
 /*
- * recycler — unified CLI tool for rm, rmdir, undo, empty.
+ * recycler.c — unified CLI tool for rm, rmdir, undo, empty.
  *
- * Invoker detection: if the executable is named rm/rmdir/undo/empty
- * (or rm.exe/rmdir.exe/undo.exe/empty.exe), it forwards directly to
- * that tool's main function with no arguments stripped.
- *
- * Subcommand mode: if named anything else (e.g. recycler.exe), the
- * first argument is treated as a subcommand (rm, rmdir, undo, empty)
- * and the remaining arguments are forwarded to the matching tool.
- *
- * Usage:
- *   recycler.exe rm [-irf] FILE...
- *   recycler.exe rmdir [-pFIhV] DIR...
- *   recycler.exe undo [-lahaqgG:S:t:C] [SELECTOR]...
- *   recycler.exe empty [-hqfV]
+ * Only compiled when RECYCLER_UNIFIED is defined.
+ * Provides the main() dispatcher that routes to the appropriate
+ * tool's entry point based on argv[0] or the first subcommand.
  */
 
 #include <stdio.h>
@@ -39,11 +29,9 @@ static const char *basename(const char *path) {
             base = path + 1;
         }
     }
-    /* Copy base name to buffer */
     strncpy(buf, base, sizeof(buf) - 1);
     buf[sizeof(buf) - 1] = '\0';
 
-    /* Strip trailing .exe if present */
     char *dot = strrchr(buf, '.');
     if (dot && strcmp(dot, ".exe") == 0) {
         *dot = '\0';
@@ -105,7 +93,6 @@ int main(int argc, char *argv[]) {
     }
     argv[argc - 1] = NULL;  /* null-terminate */
 
-    /* argc is now original argc - 1 (program name + real args) */
     int subcmd_argc = argc - 1;
 
     if (_stricmp(subcmd, "rm") == 0) {

@@ -17,7 +17,11 @@
 
 #define DOT_OR_DOTDOT(s) ((s)[0] == '.' && (((s)[1] == '\0') || (((s)[1] == '.') && ((s)[2] == '\0'))))
 
+#ifdef RECYCLER_UNIFIED
+int rm_main(int argc, char *argv[]) {
+#else
 int main(int argc, char *argv[]) {
+#endif
     int opt;
     int interactive = 0;
     int force = 0;

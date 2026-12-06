@@ -113,7 +113,11 @@ int remove_dir_logic(const char *path, int recursive_parent, int permanent_delet
     return 0;
 }
 
+#ifdef RECYCLER_UNIFIED
+int rmdir_main(int argc, char *argv[]) {
+#else
 int main(int argc, char *argv[]) {
+#endif
     int opt;
     int recursive_parent = 0;
     int permanent_delete = 0;
