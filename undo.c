@@ -35,6 +35,7 @@
 #ifdef UNDO_INTERACTIVE_MODE
 #include <conio.h>
 #include <signal.h>
+#include <stdarg.h>
 #endif
 
 /* ------------------------------------------------------------------ */
@@ -918,8 +919,35 @@ static void truncate_path(const char *path, char *buf, size_t buf_len,
 
 /* Forward declarations for functions defined later in this file. */
 static void print_file_entry(const rb_item_t *item, const int *tag_counts,
-                             const char *prefix, int show_grp, int aligned);
+                             const char *prefix, int show_grp, int aligned,
+                             int trailing_nl);
 static int restore_item_by_shell_item(IShellItem *pItem, const char *path);
+
+/* Append formatted text to the render buffer without overflowing.
+ * Unlike a raw `off += snprintf(buf + off, buf_cap - off, ...)`, the
+ * reported length is clamped, so `off` can never pass `buf_cap` when a
+ * line does not fit (a truncated frame beats heap corruption: the old
+ * pattern let `buf_cap - off` underflow to a huge size_t).
+ * Returns the new offset. */
+static size_t tui_append(char *buf, size_t buf_cap, size_t off,
+                         const char *fmt, ...) {
+    if (off >= buf_cap) {
+        return buf_cap;
+    }
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf + off, buf_cap - off, fmt, ap);
+    va_end(ap);
+    if (n < 0) {
+        return off;
+    }
+    if ((size_t)n >= buf_cap - off) {
+        /* Truncated: mark the buffer full (vsnprintf already NUL-terminated
+         * at buf[buf_cap - 1]); later appends become no-ops. */
+        return buf_cap - 1;
+    }
+    return off + (size_t)n;
+}
 
 /* Calculate viewport start index to keep selector visible. */
 static int calc_viewport(int selector, int viewport_rows, int total_items, int *out_start) {
@@ -973,14 +1001,19 @@ static void render_frame(const rb_item_t *items, int count,
     size_t off = 0;
 
     /* Clear screen and move to home. */
-    off += (size_t)snprintf(buf + off, buf_cap - off, "\x1b[2J\x1b[H");
+    off = tui_append(buf, buf_cap, off, "\x1b[2J\x1b[H");
 
     /* Header. */
-    off += (size_t)snprintf(buf + off, buf_cap - off,
-                            "Interactive Restore — %d items\n", count);
-    off += (size_t)snprintf(buf + off, buf_cap - off,
-                            "%s───────────────────────────────────────────────────────────────────────%s\n",
-                            ANSI_BOLD, ANSI_RESET);
+    off = tui_append(buf, buf_cap, off, "Interactive Restore — %d items\n", count);
+    off = tui_append(buf, buf_cap, off, "%s───────────────────────────────────────────────────────────────────────%s\n",
+        ANSI_BOLD, ANSI_RESET);
+
+    /* Terminal width for path truncation — query once per frame, not per row. */
+    COORD scr_size = {0};
+    int avail_width = 80;
+    if (get_console_size(&scr_size, NULL) == 0) {
+        avail_width = (int)scr_size.X;
+    }
 
     /* Render visible items. */
     for (int i = 0; i < visible; i++) {
@@ -991,7 +1024,7 @@ static void render_frame(const rb_item_t *items, int count,
         } else if (state[idx].selected) {
             bg = SCHEME_SELECTED_BG;
         }
-        if (bg) off += (size_t)snprintf(buf + off, buf_cap - off, "%s", bg);
+        if (bg) off = tui_append(buf, buf_cap, off, "%s", bg);
 
         char *size_str = human_size(items[idx].size);
         char *disp_time = format_display_time(&items[idx].deleted);
@@ -1000,89 +1033,73 @@ static void render_frame(const rb_item_t *items, int count,
         const char *tag_color = (!is_selector && color_enabled() && items[idx].tag)
                                     ? group_color(items[idx].tag) : NULL;
 
-        if (tag_color) off += (size_t)snprintf(buf + off, buf_cap - off, "%s", tag_color);
+        if (tag_color) off = tui_append(buf, buf_cap, off, "%s", tag_color);
 
         /* Index — bold when color enabled (not on selector line). */
         if (color_enabled() && !is_selector) {
-            off += (size_t)snprintf(buf + off, buf_cap - off,
-                                    ANSI_BOLD "#%-3d" ANSI_BOLD_OFF,
-                                    (int)(items[idx].index + 1));
+            off = tui_append(buf, buf_cap, off, ANSI_BOLD "#%-3d" ANSI_BOLD_OFF,
+                (int)(items[idx].index + 1));
         } else {
-            off += (size_t)snprintf(buf + off, buf_cap - off,
-                                    "#%-3d", (int)(items[idx].index + 1));
+            off = tui_append(buf, buf_cap, off, "#%-3d", (int)(items[idx].index + 1));
         }
         /* Fixed-width columns: size %10s, time %-19s. Colorize when item has tag. */
         if (color_enabled() && items[idx].tag && tag_color) {
-            off += (size_t)snprintf(buf + off, buf_cap - off,
-                                    " %s%10s    %s%-19s",
-                                    tag_color, size_str ? size_str : "N/A",
-                                    tag_color, disp_time ? disp_time : "N/A");
+            off = tui_append(buf, buf_cap, off, " %s%10s    %s%-19s",
+                tag_color, size_str ? size_str : "N/A",
+                tag_color, disp_time ? disp_time : "N/A");
         } else {
-            off += (size_t)snprintf(buf + off, buf_cap - off,
-                                    " %10s    %-19s",
-                                    size_str ? size_str : "N/A",
-                                    disp_time ? disp_time : "N/A");
+            off = tui_append(buf, buf_cap, off, " %10s    %-19s",
+                size_str ? size_str : "N/A",
+                disp_time ? disp_time : "N/A");
         }
 
         /* Tag column — pad to fixed width for alignment. */
         if (items[idx].tag) {
             if (color_enabled() && tag_color) {
-                off += (size_t)snprintf(buf + off, buf_cap - off,
-                                        " " ANSI_BOLD "%s#%c" ANSI_BOLD_OFF,
-                                        tag_color, items[idx].tag);
+                off = tui_append(buf, buf_cap, off, " " ANSI_BOLD "%s#%c" ANSI_BOLD_OFF,
+                    tag_color, items[idx].tag);
             } else {
-                off += (size_t)snprintf(buf + off, buf_cap - off,
-                                        " #%c", items[idx].tag);
+                off = tui_append(buf, buf_cap, off, " #%c", items[idx].tag);
             }
         } else {
-            off += (size_t)snprintf(buf + off, buf_cap - off, "   ");
+            off = tui_append(buf, buf_cap, off, "   ");
         }
 
-        /* Path — colorized when item has a tag; always reset before newline. */
-        /* Truncate long paths to fit the terminal width. */
-        COORD size = {0};
-        int avail_width = 80;
-        if (get_console_size(&size, NULL) == 0) {
-            avail_width = (int)size.X;
-        }
+        /* Path — colorized when item has a tag; always reset before newline.
+         * Truncated to fit the terminal width (queried once per frame). */
         int prefix_chars = 4 + 34 + 4 + 3; /* index + size+time + tag + path prefix */
         char path_buf[1024];
         truncate_path(items[idx].path, path_buf, sizeof(path_buf),
                       avail_width, prefix_chars);
 
         if (color_enabled() && items[idx].tag && tag_color) {
-            off += (size_t)snprintf(buf + off, buf_cap - off,
-                                    "   %s%s", tag_color, path_buf);
-            off += (size_t)snprintf(buf + off, buf_cap - off, ANSI_RESET);
+            off = tui_append(buf, buf_cap, off, "   %s%s", tag_color, path_buf);
+            off = tui_append(buf, buf_cap, off, ANSI_RESET);
         } else {
-            off += (size_t)snprintf(buf + off, buf_cap - off,
-                                    "   %s", path_buf);
-            off += (size_t)snprintf(buf + off, buf_cap - off, ANSI_RESET);
+            off = tui_append(buf, buf_cap, off, "   %s", path_buf);
+            off = tui_append(buf, buf_cap, off, ANSI_RESET);
         }
-        off += (size_t)snprintf(buf + off, buf_cap - off, "\n");
+        off = tui_append(buf, buf_cap, off, "\n");
         free(size_str);
         free(disp_time);
     }
 
     /* Fill remaining viewport rows with blank lines. */
     for (int i = visible; i < viewport_rows; i++) {
-        off += (size_t)snprintf(buf + off, buf_cap - off, "\n");
+        off = tui_append(buf, buf_cap, off, "\n");
     }
 
     /* Footer separator + help line. */
-    off += (size_t)snprintf(buf + off, buf_cap - off,
-                            "%s───────────────────────────────────────────────────────────────────────%s\n",
-                            ANSI_BOLD, ANSI_RESET);
-    off += (size_t)snprintf(buf + off, buf_cap - off,
-                            "  %s↑↓/j/k%s move  %sspace%s toggle  %sShift+Space%s toggle group  %senter%s restore  %sescape%s cancel  %sctrl+c%s quit\n",
-                            ANSI_BOLD, ANSI_RESET,
-                            ANSI_BOLD, ANSI_RESET,
-                            ANSI_BOLD, ANSI_RESET,
-                            ANSI_BOLD, ANSI_RESET,
-                            ANSI_BOLD, ANSI_RESET,
-                            ANSI_BOLD, ANSI_RESET);
-    off += (size_t)snprintf(buf + off, buf_cap - off,
-                            "  Selected: %d/%d\r", selected_count, count);
+    off = tui_append(buf, buf_cap, off, "%s───────────────────────────────────────────────────────────────────────%s\n",
+        ANSI_BOLD, ANSI_RESET);
+    off = tui_append(buf, buf_cap, off, "  %s↑↓/j/k%s move  %sspace%s toggle  %sShift+Space%s toggle group  %senter%s restore  %sescape%s cancel  %sctrl+c%s quit\n",
+        ANSI_BOLD, ANSI_RESET,
+        ANSI_BOLD, ANSI_RESET,
+        ANSI_BOLD, ANSI_RESET,
+        ANSI_BOLD, ANSI_RESET,
+        ANSI_BOLD, ANSI_RESET,
+        ANSI_BOLD, ANSI_RESET);
+    off = tui_append(buf, buf_cap, off, "  Selected: %d/%d\r", selected_count, count);
 
     /* Write everything in one go. */
     fwrite(buf, 1, off, stdout);
@@ -1101,8 +1118,10 @@ static int render_inline_frame(const rb_item_t *items, int count,
     int visible = count - *start;
     if (visible > viewport_rows) visible = viewport_rows;
 
-    /* Total rows rendered: header(1) + items(visible) + footer(2). */
-    int total_rows = 1 + visible + 2;
+    /* Total rows the frame occupies on screen: title(1) + separator(1) +
+     * items(visible) + separator(1) + help(1) + the final "Selected:" row,
+     * which has no trailing newline but still occupies a row. */
+    int total_rows = visible + 5;
 
     /* Allocate output buffer — 256 bytes per line is plenty. */
     size_t buf_cap = (size_t)(visible + 6) * 256;
@@ -1113,11 +1132,16 @@ static int render_inline_frame(const rb_item_t *items, int count,
     /* No \x1b[2J\x1b[H — caller handles cursor positioning and clearing. */
 
     /* Header. */
-    off += (size_t)snprintf(buf + off, buf_cap - off,
-                            "Interactive Restore — %d items\n", count);
-    off += (size_t)snprintf(buf + off, buf_cap - off,
-                            "%s───────────────────────────────────────────────────────────────────────%s\n",
-                            ANSI_BOLD, ANSI_RESET);
+    off = tui_append(buf, buf_cap, off, "Interactive Restore — %d items\n", count);
+    off = tui_append(buf, buf_cap, off, "%s───────────────────────────────────────────────────────────────────────%s\n",
+        ANSI_BOLD, ANSI_RESET);
+
+    /* Terminal width for path truncation — query once per frame, not per row. */
+    COORD scr_size = {0};
+    int avail_width = 80;
+    if (get_console_size(&scr_size, NULL) == 0) {
+        avail_width = (int)scr_size.X;
+    }
 
     /* Render visible items — same background color logic as render_frame(). */
     for (int i = 0; i < visible; i++) {
@@ -1128,7 +1152,7 @@ static int render_inline_frame(const rb_item_t *items, int count,
         } else if (state[idx].selected) {
             bg = SCHEME_SELECTED_BG;
         }
-        if (bg) off += (size_t)snprintf(buf + off, buf_cap - off, "%s", bg);
+        if (bg) off = tui_append(buf, buf_cap, off, "%s", bg);
 
         char *size_str = human_size(items[idx].size);
         char *disp_time = format_display_time(&items[idx].deleted);
@@ -1137,83 +1161,68 @@ static int render_inline_frame(const rb_item_t *items, int count,
         const char *tag_color = (!is_selector && color_enabled() && items[idx].tag)
                                     ? group_color(items[idx].tag) : NULL;
 
-        if (tag_color) off += (size_t)snprintf(buf + off, buf_cap - off, "%s", tag_color);
+        if (tag_color) off = tui_append(buf, buf_cap, off, "%s", tag_color);
 
         /* Index — bold when color enabled (not on selector line). */
         if (color_enabled() && !is_selector) {
-            off += (size_t)snprintf(buf + off, buf_cap - off,
-                                    ANSI_BOLD "#%-3d" ANSI_BOLD_OFF,
-                                    (int)(items[idx].index + 1));
+            off = tui_append(buf, buf_cap, off, ANSI_BOLD "#%-3d" ANSI_BOLD_OFF,
+                (int)(items[idx].index + 1));
         } else {
-            off += (size_t)snprintf(buf + off, buf_cap - off,
-                                    "#%-3d", (int)(items[idx].index + 1));
+            off = tui_append(buf, buf_cap, off, "#%-3d", (int)(items[idx].index + 1));
         }
         /* Fixed-width columns: size %10s, time %-19s. Colorize when item has tag. */
         if (color_enabled() && items[idx].tag && tag_color) {
-            off += (size_t)snprintf(buf + off, buf_cap - off,
-                                    " %s%10s    %s%-19s",
-                                    tag_color, size_str ? size_str : "N/A",
-                                    tag_color, disp_time ? disp_time : "N/A");
+            off = tui_append(buf, buf_cap, off, " %s%10s    %s%-19s",
+                tag_color, size_str ? size_str : "N/A",
+                tag_color, disp_time ? disp_time : "N/A");
         } else {
-            off += (size_t)snprintf(buf + off, buf_cap - off,
-                                    " %10s    %-19s",
-                                    size_str ? size_str : "N/A",
-                                    disp_time ? disp_time : "N/A");
+            off = tui_append(buf, buf_cap, off, " %10s    %-19s",
+                size_str ? size_str : "N/A",
+                disp_time ? disp_time : "N/A");
         }
 
         /* Tag column — pad to fixed width for alignment. */
         if (items[idx].tag) {
             if (color_enabled() && tag_color) {
-                off += (size_t)snprintf(buf + off, buf_cap - off,
-                                        " " ANSI_BOLD "%s#%c" ANSI_BOLD_OFF,
-                                        tag_color, items[idx].tag);
+                off = tui_append(buf, buf_cap, off, " " ANSI_BOLD "%s#%c" ANSI_BOLD_OFF,
+                    tag_color, items[idx].tag);
             } else {
-                off += (size_t)snprintf(buf + off, buf_cap - off,
-                                        " #%c", items[idx].tag);
+                off = tui_append(buf, buf_cap, off, " #%c", items[idx].tag);
             }
         } else {
-            off += (size_t)snprintf(buf + off, buf_cap - off, "   ");
+            off = tui_append(buf, buf_cap, off, "   ");
         }
 
-        /* Path — colorized when item has a tag; always reset before newline. */
-        COORD size = {0};
-        int avail_width = 80;
-        if (get_console_size(&size, NULL) == 0) {
-            avail_width = (int)size.X;
-        }
+        /* Path — colorized when item has a tag; always reset before newline.
+         * Truncated to fit the terminal width (queried once per frame). */
         int prefix_chars = 4 + 34 + 4 + 3;
         char path_buf[1024];
         truncate_path(items[idx].path, path_buf, sizeof(path_buf),
                       avail_width, prefix_chars);
 
         if (color_enabled() && items[idx].tag && tag_color) {
-            off += (size_t)snprintf(buf + off, buf_cap - off,
-                                    "   %s%s", tag_color, path_buf);
-            off += (size_t)snprintf(buf + off, buf_cap - off, ANSI_RESET);
+            off = tui_append(buf, buf_cap, off, "   %s%s", tag_color, path_buf);
+            off = tui_append(buf, buf_cap, off, ANSI_RESET);
         } else {
-            off += (size_t)snprintf(buf + off, buf_cap - off,
-                                    "   %s", path_buf);
-            off += (size_t)snprintf(buf + off, buf_cap - off, ANSI_RESET);
+            off = tui_append(buf, buf_cap, off, "   %s", path_buf);
+            off = tui_append(buf, buf_cap, off, ANSI_RESET);
         }
-        off += (size_t)snprintf(buf + off, buf_cap - off, "\n");
+        off = tui_append(buf, buf_cap, off, "\n");
         free(size_str);
         free(disp_time);
     }
 
     /* Footer separator + help line. */
-    off += (size_t)snprintf(buf + off, buf_cap - off,
-                            "%s───────────────────────────────────────────────────────────────────────%s\n",
-                            ANSI_BOLD, ANSI_RESET);
-    off += (size_t)snprintf(buf + off, buf_cap - off,
-                            "  %s↑↓/j/k%s move  %sspace%s toggle  %sShift+Space%s toggle group  %senter%s restore  %sescape%s cancel  %sctrl+c%s quit\n",
-                            ANSI_BOLD, ANSI_RESET,
-                            ANSI_BOLD, ANSI_RESET,
-                            ANSI_BOLD, ANSI_RESET,
-                            ANSI_BOLD, ANSI_RESET,
-                            ANSI_BOLD, ANSI_RESET,
-                            ANSI_BOLD, ANSI_RESET);
-    off += (size_t)snprintf(buf + off, buf_cap - off,
-                            "  Selected: %d/%d\r", selected_count, count);
+    off = tui_append(buf, buf_cap, off, "%s───────────────────────────────────────────────────────────────────────%s\n",
+        ANSI_BOLD, ANSI_RESET);
+    off = tui_append(buf, buf_cap, off, "  %s↑↓/j/k%s move  %sspace%s toggle  %sShift+Space%s toggle group  %senter%s restore  %sescape%s cancel  %sctrl+c%s quit\n",
+        ANSI_BOLD, ANSI_RESET,
+        ANSI_BOLD, ANSI_RESET,
+        ANSI_BOLD, ANSI_RESET,
+        ANSI_BOLD, ANSI_RESET,
+        ANSI_BOLD, ANSI_RESET,
+        ANSI_BOLD, ANSI_RESET);
+    off = tui_append(buf, buf_cap, off, "  Selected: %d/%d\r", selected_count, count);
 
     /* Write everything in one go. */
     fwrite(buf, 1, off, stdout);
@@ -1238,8 +1247,6 @@ static int interactive_select_match(rb_item_t *items, int count,
      * space, restore back to entry, save again.  The second save is now
      * at the correct adjusted position — frame_height lines above the
      * original entry point, which is where the TUI will render. */
-    int frame_height = 1 + count;  /* header + items */
-
     COORD screen_size = { 80, 25 };
     COORD cursor_pos = { 0, 0 };
     if (get_console_size(&screen_size, &cursor_pos) != 0) {
@@ -1247,6 +1254,13 @@ static int interactive_select_match(rb_item_t *items, int count,
         screen_size.Y = 25;
     }
     int avail = (int)screen_size.Y - (int)cursor_pos.Y;
+
+    /* Page through long match lists: render at most `vrows` items per frame
+     * (one row is reserved for the header). */
+    int vrows = avail - 1;
+    if (vrows < 1) vrows = 1;
+    if (vrows > count) vrows = count;
+    int frame_height = 1 + vrows;  /* header + visible items */
 
     printf(ANSI_CURSOR_SAVE);          /* 1. store original cursor */
 
@@ -1271,23 +1285,40 @@ static int interactive_select_match(rb_item_t *items, int count,
         /* Restore cursor to entry point and clear below. */
         printf(ANSI_CURSOR_RESTORE "\x1b[J");
 
-        /* Header. */
-        printf("Multiple items match. Select one:\n");
-        for (int i = 0; i < count; i++) {
+        /* Compute the window of items visible around the selector. */
+        int start = 0;
+        if (selector < start) {
+            start = selector;
+        } else if (selector >= start + vrows) {
+            start = selector - vrows + 1;
+        }
+        if (start + vrows > count) start = count - vrows;
+
+        /* Header (shows the visible range when the list is paged). */
+        if (count > vrows) {
+            printf("Multiple items match. Select one (items %d-%d of %d):\n",
+                   start + 1, start + vrows, count);
+        } else {
+            printf("Multiple items match. Select one:\n");
+        }
+        for (int i = start; i < start + vrows; i++) {
             const char *bg = NULL;
             if (i == selector) {
                 bg = SCHEME_SELECTOR_BG;
             }
             if (bg) printf("%s", bg);
 
-            print_file_entry(&items[i], tag_counts, NULL, 1, 1);
+            /* Last visible row: no trailing EOL — one would push the cursor
+             * to a fresh line and leave an empty row below the list. */
+            print_file_entry(&items[i], tag_counts, NULL, 1, 1,
+                             i < start + vrows - 1);
 
             if (bg) printf(ANSI_RESET);
         }
         printf("\r");
 
-        /* Show cursor and flush. */
-        printf(ANSI_CURSOR_SHOW);
+        /* Keep the cursor hidden while the list is up (it is shown again
+         * on exit); just flush the frame. */
         fflush(stdout);
 
         /* Read keypress. */
@@ -1314,6 +1345,12 @@ static int interactive_select_match(rb_item_t *items, int count,
                     break;
                 case 0x4F:  /* End */
                     selector = count - 1;
+                    break;
+                case 0x49:  /* PgUp */
+                    selector = (selector > vrows) ? selector - vrows : 0;
+                    break;
+                case 0x51:  /* PgDn */
+                    selector = (selector + vrows < count) ? selector + vrows : count - 1;
                     break;
             }
         } else {
@@ -1409,7 +1446,7 @@ static int interactive_restore_inline(rb_item_t *items, int count,
      * space, restore back to entry, save again.  The second save is now
      * at the correct adjusted position — frame_height lines above the
      * original entry point, which is where the TUI will render. */
-    int frame_height = 2 + count + 2;  /* header + items + footer */
+    int frame_height = count + 5;  /* title + separator + items + separator + help + selected row */
 
     COORD screen_size = { 80, 25 };
     COORD cursor_pos = { 0, 0 };
@@ -1428,15 +1465,15 @@ static int interactive_restore_inline(rb_item_t *items, int count,
 
         printf(ANSI_CURSOR_RESTORE);       /* 3. restore to original */
 
-    		int diff = (frame_height - avail) + 1;
+        int diff = (frame_height - avail) + 1;
         printf("\x1b[%dA", diff);
 
         printf(ANSI_CURSOR_SAVE);          /* 4. store adjusted position */
     }
     fflush(stdout);
 
-    /* Reserve 3 rows: header(1) + separator(1) + footer(1). */
-    int viewport_rows = (int)screen_size.Y - 3;
+    /* Reserve 5 rows: title + separator + separator + help + selected row. */
+    int viewport_rows = (int)screen_size.Y - 5;
     if (viewport_rows < 3) viewport_rows = 3;
     if (viewport_rows > 100) viewport_rows = 100;
 
@@ -1452,6 +1489,7 @@ static int interactive_restore_inline(rb_item_t *items, int count,
     int selected_count = 0;
     int cancelled = 0;
     int start = 0;
+    int last_rows = 0;   /* rows of the most recently rendered frame */
 
     while (1) {
         /* Restore cursor to the entry point and clear below it. */
@@ -1460,10 +1498,9 @@ static int interactive_restore_inline(rb_item_t *items, int count,
         /* Hide cursor, render, then show cursor. */
         printf(ANSI_CURSOR_HIDE);
 
-        int rendered_rows = render_inline_frame(items, count, state,
-                                                 selector, selected_count,
-                                                 viewport_rows, &start);
-        (void)rendered_rows;
+        last_rows = render_inline_frame(items, count, state,
+                                        selector, selected_count,
+                                        viewport_rows, &start);
 
         printf(ANSI_CURSOR_SHOW);
 
@@ -1560,11 +1597,14 @@ end_loop:
 
 #ifdef UNDO_LEAVE_INLINE
     /* Move cursor below the rendered TUI (we are at the entry point after
-     * the last restore) so restore messages and the shell prompt appear below. */
-    printf(ANSI_CURSOR_RESTORE "\x1b[%dB", frame_height);
+     * the last restore) so restore messages and the shell prompt appear
+     * below. Use the rows actually rendered — the viewport may have
+     * clipped the frame shorter than the full item count. */
+    printf(ANSI_CURSOR_RESTORE "\x1b[%dB", last_rows > 0 ? last_rows : frame_height);
 #else
-		/* Clear the TUI, leaving the terminal clean */
-		printf(ANSI_CURSOR_RESTORE "\x1b[J");
+    /* Clear the TUI, leaving the terminal clean. */
+    (void)last_rows;  /* only used by the UNDO_LEAVE_INLINE branch above */
+    printf(ANSI_CURSOR_RESTORE "\x1b[J");
 #endif
     /* Tear down the TUI before restoring so conflict prompts render on the
      * normal screen and getchar() input is not mixed with TUI key handling. */
@@ -1601,17 +1641,54 @@ end_loop:
     free(state);
     return restore_failed ? 1 : 0;
 }
+/* Ctrl+C / Ctrl+Break handler.
+ * Deliberately avoids stdio (printf from a signal handler is unsafe):
+ * writes the terminal-reset escape directly to the console handle. */
 static void interactive_signal_handler(int sig) {
     (void)sig;
-    interactive_cleanup(g_inline_active);
+    static const char seq_inline[] = "\x1b[?25h\x1b[0m";         /* show cursor, reset SGR */
+    static const char seq_alt[] = "\x1b[?1049l\x1b[?25h\x1b[0m"; /* + leave alt screen */
+    const char *seq = g_inline_active ? seq_inline : seq_alt;
+    HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (h != NULL && h != INVALID_HANDLE_VALUE) {
+        DWORD written = 0;
+        WriteFile(h, seq, (DWORD)(sizeof(seq) - 1), &written, NULL);
+    }
     exit(1);
 }
 
-/* Main interactive restore function. Returns 0=success, 1=failure, -1=cancelled. */
+static int interactive_restore_impl(rb_item_t *items, int count,
+                                    const int *tag_counts,
+                                    const char *granularity, int grouped,
+                                    int inline_mode);
+
+/* Main interactive restore function. Returns 0=success, 1=failure, -1=cancelled.
+ * Installs the terminal-cleanup signal handler for the TUI's duration and
+ * restores the previous handlers afterwards, so a later Ctrl+C during batch
+ * restore does not emit stray escape sequences. */
 static int interactive_restore(rb_item_t *items, int count,
                                const int *tag_counts,
                                const char *granularity, int grouped,
                                int inline_mode) {
+    void (*prev_int)(int) = signal(SIGINT, interactive_signal_handler);
+#ifdef SIGBREAK
+    void (*prev_break)(int) = signal(SIGBREAK, interactive_signal_handler);
+#endif
+
+    int rc = interactive_restore_impl(items, count, tag_counts,
+                                      granularity, grouped, inline_mode);
+
+    signal(SIGINT, prev_int);
+#ifdef SIGBREAK
+    signal(SIGBREAK, prev_break);
+#endif
+    return rc;
+}
+
+static int interactive_restore_impl(rb_item_t *items, int count,
+                                    const int *tag_counts,
+                                    const char *granularity, int grouped,
+                                    int inline_mode) {
     (void)granularity;
     (void)grouped;
     (void)tag_counts;
@@ -1628,19 +1705,13 @@ static int interactive_restore(rb_item_t *items, int count,
         /* Auto: check if total height fits in 50% of terminal. */
         COORD screen_size = { 80, 25 };
         if (get_console_size(&screen_size, NULL) == 0) {
-            int total_rows = 1 + count + 2;  /* header + items + footer */
+            int total_rows = count + 5;  /* title + separator + items + separator + help + selected row */
             if (total_rows <= (int)(screen_size.Y * 0.5)) {
                 use_inline = 1;
             }
         }
     }
     g_inline_active = use_inline;
-
-    /* Register signal handler to clean up on Ctrl+C / Ctrl+Break. */
-    signal(SIGINT, interactive_signal_handler);
-#ifdef SIGBREAK
-    signal(SIGBREAK, interactive_signal_handler);
-#endif
 
     if (use_inline) {
         return interactive_restore_inline(items, count, tag_counts, granularity, grouped);
@@ -1660,7 +1731,7 @@ static int interactive_restore(rb_item_t *items, int count,
         fprintf(stderr, "undo: cannot detect terminal size, falling back to default.\n");
     }
 
-    /* Reserve 4 rows: title + separator, separator + help line. */
+    /* Reserve 5 rows: title + separator + separator + help + selected row. */
     int viewport_rows = (int)screen_size.Y - 5;
     if (viewport_rows < 3) viewport_rows = 3;
     if (viewport_rows > 100) viewport_rows = 100;
@@ -1815,7 +1886,8 @@ end_loop:
  * show_grp — 1 to append group count in parens, 0 to show tag only.
  * aligned  — 1 for fixed-width columns (listing), 0 for compact (restore/selection). */
 static void print_file_entry(const rb_item_t *item, const int *tag_counts,
-                             const char *prefix, int show_grp, int aligned) {
+                             const char *prefix, int show_grp, int aligned,
+                             int trailing_nl) {
     char *size_str = human_size(item->size);
     char *disp_time = format_display_time(&item->deleted);
     const char *tag_color = (color_enabled() && item->tag)
@@ -1905,7 +1977,9 @@ static void print_file_entry(const rb_item_t *item, const int *tag_counts,
         printf("   %s", path_buf);
         printf(ANSI_RESET);
     }
-    printf("\n");
+    if (trailing_nl) {
+        printf("\n");
+    }
 
     free(size_str);
     free(disp_time);
@@ -1918,7 +1992,7 @@ static void print_file_entry(const rb_item_t *item, const int *tag_counts,
 static void print_listing(rb_item_t *items, int count,
                           const int *tag_counts, const char *granularity, int grouped) {
     for (int i = 0; i < count; i++) {
-        print_file_entry(&items[i], tag_counts, NULL, 0, 1);
+        print_file_entry(&items[i], tag_counts, NULL, 0, 1, 1);
     }
 
     if (grouped && count > 0) {
@@ -2366,7 +2440,7 @@ static int do_restore(rb_item_t *items, int count, const char **args, int arg_co
             }
 
             for (int i = 0; i < count; i++) {
-                print_file_entry(&items[i], tag_counts, "restoring ", 1, 0);
+                print_file_entry(&items[i], tag_counts, "restoring ", 1, 0, 1);
                 int ret = restore_item_by_shell_item(items[i].pItem, items[i].path);
                 if (ret == -1) {
                     /* Abort requested by user during conflict dialog. */
@@ -2397,7 +2471,7 @@ static int do_restore(rb_item_t *items, int count, const char **args, int arg_co
                     item_val = (int)(items[i].index + 1);
                 }
                 if (item_val >= range_start && item_val <= range_end) {
-                    print_file_entry(&items[i], tag_counts, "restoring ", 1, 0);
+                    print_file_entry(&items[i], tag_counts, "restoring ", 1, 0, 1);
                     int ret = restore_item_by_shell_item(items[i].pItem, items[i].path);
                     if (ret == -1) {
                         fprintf(stderr, "undo: restore aborted for '%s'\n", items[i].path);
@@ -2424,7 +2498,7 @@ static int do_restore(rb_item_t *items, int count, const char **args, int arg_co
         if (tag) {
             for (int i = 0; i < count; i++) {
                 if (items[i].tag == tag) {
-                    print_file_entry(&items[i], tag_counts, "restoring ", 1, 0);
+                    print_file_entry(&items[i], tag_counts, "restoring ", 1, 0, 1);
                     int ret = restore_item_by_shell_item(items[i].pItem, items[i].path);
                     if (ret == -1) {
                         fprintf(stderr, "undo: restore aborted for '%s'\n", items[i].path);
@@ -2446,7 +2520,7 @@ static int do_restore(rb_item_t *items, int count, const char **args, int arg_co
         if (parse_index(arg, &idx)) {
             for (int i = 0; i < count; i++) {
                 if (items[i].index + 1 == idx) {
-                    print_file_entry(&items[i], tag_counts, "restoring ", 1, 0);
+                    print_file_entry(&items[i], tag_counts, "restoring ", 1, 0, 1);
                     int ret = restore_item_by_shell_item(items[i].pItem, items[i].path);
                     if (ret == -1) {
                         fprintf(stderr, "undo: restore aborted for '%s'\n", items[i].path);
@@ -2502,7 +2576,7 @@ static int do_restore(rb_item_t *items, int count, const char **args, int arg_co
             any_failed = 1;
         } else if (match_count == 1) {
             int i = match_indices[0];
-            print_file_entry(&items[i], tag_counts, "restoring ", 1, 0);
+            print_file_entry(&items[i], tag_counts, "restoring ", 1, 0, 1);
             int ret = restore_item_by_shell_item(items[i].pItem, items[i].path);
             if (ret == -1) {
                 fprintf(stderr, "undo: restore aborted for '%s'\n", items[i].path);
@@ -2534,7 +2608,7 @@ static int do_restore(rb_item_t *items, int count, const char **args, int arg_co
                     /* Text input mode. */
                     printf("Multiple items match '%s'. Select one (#, all, or comma-separated):\n", arg);
                     for (int m = 0; m < match_count; m++) {
-                        print_file_entry(&items[match_indices[m]], tag_counts, NULL, 1, 1);
+                        print_file_entry(&items[match_indices[m]], tag_counts, NULL, 1, 1, 1);
                     }
                     printf("> ");
                     fflush(stdout);
@@ -2548,7 +2622,7 @@ static int do_restore(rb_item_t *items, int count, const char **args, int arg_co
                             /* Restore all matches. */
                             for (int m = 0; m < match_count; m++) {
                                 int i = match_indices[m];
-                                print_file_entry(&items[i], tag_counts, "restoring ", 1, 0);
+                                print_file_entry(&items[i], tag_counts, "restoring ", 1, 0, 1);
                                 int ret = restore_item_by_shell_item(items[i].pItem, items[i].path);
                                 if (ret == -1) {
                                     fprintf(stderr, "undo: restore aborted for '%s'\n", items[i].path);
@@ -2575,7 +2649,7 @@ static int do_restore(rb_item_t *items, int count, const char **args, int arg_co
                                     for (int m = 0; m < match_count; m++) {
                                         int i = match_indices[m];
                                         if (items[i].index + 1 == selected_idx) {
-                                            print_file_entry(&items[i], tag_counts, "restoring ", 1, 0);
+                                            print_file_entry(&items[i], tag_counts, "restoring ", 1, 0, 1);
                                             int ret = restore_item_by_shell_item(items[i].pItem, items[i].path);
                                             if (ret == -1) {
                                                 fprintf(stderr, "undo: restore aborted for '%s'\n", items[i].path);
@@ -2597,7 +2671,7 @@ static int do_restore(rb_item_t *items, int count, const char **args, int arg_co
                 /* Handle interactive selection result. */
                 if (sel >= 0 && sel < match_count) {
                     int i = match_indices[sel];
-                    print_file_entry(&items[i], tag_counts, "restoring ", 1, 0);
+                    print_file_entry(&items[i], tag_counts, "restoring ", 1, 0, 1);
                     int ret = restore_item_by_shell_item(items[i].pItem, items[i].path);
                     if (ret == -1) {
                         fprintf(stderr, "undo: restore aborted for '%s'\n", items[i].path);
@@ -2610,7 +2684,7 @@ static int do_restore(rb_item_t *items, int count, const char **args, int arg_co
             } else {
                 /* Quiet mode: restore first match. */
                 int i = match_indices[0];
-                print_file_entry(&items[i], tag_counts, "restoring ", 1, 0);
+                print_file_entry(&items[i], tag_counts, "restoring ", 1, 0, 1);
                 int ret = restore_item_by_shell_item(items[i].pItem, items[i].path);
                 if (ret == -1) {
                     fprintf(stderr, "undo: restore aborted for '%s'\n", items[i].path);
