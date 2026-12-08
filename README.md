@@ -4,6 +4,7 @@ A suite of command-line tools for managing the Windows Recycle Bin. Instead of p
 
 Built with C and the Win32 API using MinGW.
 
+*Co authored with Qwen3.6 and Qwen4 locally*
 ---
 
 ## 🏗️ Building the Project
