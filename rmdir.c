@@ -142,6 +142,12 @@ int remove_dir_logic(const char *path, int recursive_parent, int permanent_delet
     return 0;
 }
 
+#ifdef RMDIR_FORCE_DELETE
+	#define GETOPT_SWITCHES "pFIhV"
+#else
+	#define GETOPT_SWITCHES "pIhV"
+#endif
+
 #ifdef RECYCLER_UNIFIED
 int rmdir_main(int argc, char *argv[]) {
 #else
@@ -159,14 +165,20 @@ int main(int argc, char *argv[]) {
         {0, 0, 0, 0}
     };
 
-    while ((opt = getopt_long(argc, argv, "pFIhV", long_options, NULL)) != -1) {
+    while ((opt = getopt_long(argc, argv, GETOPT_SWITCHES, long_options, NULL)) != -1) {
         switch (opt) {
             case 'h':
+#ifdef RMDIR_FORCE_DELETE
                 printf("Usage: rmdir [-pF] [--ignore-fail-on-non-empty] DIRECTORY...\n");
+#else
+                printf("Usage: rmdir [-p] [--ignore-fail-on-non-empty] DIRECTORY...\n");
+#endif
                 printf("\nRemove directories by moving them to the Recycle Bin.\n");
                 printf("\nOptions:\n");
                 printf("  -p                      remove the directory and all empty ancestors\n");
+#ifdef RMDIR_FORCE_DELETE
                 printf("  -F                      permanent delete (bypass Recycle Bin)\n");
+#endif
                 printf("  --ignore-fail-on-non-empty\n");
                 printf("                          do not error on non-empty directories\n");
                 return 0;
@@ -176,14 +188,20 @@ int main(int argc, char *argv[]) {
             case 'p':
                 recursive_parent = 1;
                 break;
+#ifdef RMDIR_FORCE_DELETE
             case 'F':
                 permanent_delete = 1;
                 break;
+#endif
             case 'I':
                 ignore_non_empty = 1;
                 break;
             default:
-                fprintf(stderr, "Usage: rmdir [-p] [--ignore-fail-on-non-empty] [-F] DIRECTORY...\n");
+#ifdef RMDIR_FORCE_DELETE
+                fprintf(stderr, "Usage: rmdir [-pF] [--ignore-fail-on-non-empty] DIRECTORY...\n");
+#else
+                fprintf(stderr, "Usage: rmdir [-p] [--ignore-fail-on-non-empty] DIRECTORY...\n");
+#endif
                 return 1;
         }
     }

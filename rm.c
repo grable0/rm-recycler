@@ -7,7 +7,7 @@
 #include <getopt.h>
 #include "utils.h"
 
-#ifdef ENABLE_FORCE_DELETE
+#ifdef RM_FORCE_DELETE
 #define OPT_STRING "irfRFVh"
 #define USAGE_STRING "rm [-irfF] FILE..."
 #else
@@ -31,11 +31,7 @@ int main(int argc, char *argv[]) {
 
     static struct option long_options[] = {
         {"help", no_argument, 0, 'h'},
-#ifdef ENABLE_FORCE_DELETE
         {"version", no_argument, 0, 'V'},
-#else
-        {"version", no_argument, 0, 'V'},
-#endif
         {0, 0, 0, 0}
     };
 
@@ -58,7 +54,7 @@ int main(int argc, char *argv[]) {
                 recursive = 1;
                 break;
             case 'F':
-#ifdef ENABLE_FORCE_DELETE
+#ifdef RM_FORCE_DELETE
                 permanent_delete = 1;
                 break;
 #else
@@ -77,7 +73,7 @@ int main(int argc, char *argv[]) {
         printf("  -i       prompt before removing each file\n");
         printf("  -f       never prompt; ignore nonexistent files\n");
         printf("  -r, -R   recurse into directories\n");
-#ifdef ENABLE_FORCE_DELETE
+#ifdef RM_FORCE_DELETE
         printf("  -F       permanent delete (bypass Recycle Bin)\n");
 #endif
         return 0;

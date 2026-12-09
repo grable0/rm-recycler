@@ -14,10 +14,16 @@ ifeq ($(UNIFIED),1)
   CFLAGS += -DRECYCLER_UNIFIED
 endif
 
+ifneq ($(NOFORCE),1)
+	CFLAGS += -DRM_FORCE_DELETE
+	CFLAGS += -DRMDIR_FORCE_DELETE
+endif
+
 ifeq ($(DEBUG),1)
   CFLAGS += -Og -UNDEBUG
   LDFLAGS = -g
 endif
+
 
 # When UNIFIED=1, build recycler instead of individual tools
 ifeq ($(UNIFIED),1)
@@ -103,6 +109,7 @@ options:\n\
   INTERACTIVE=$(INTERACTIVE)           enables interactive mode for 'undo'\n\
   LEAVE_INLINE=$(LEAVE_INLINE)          leaves inline interactive mode in terminal on exit\n\
   UNIFIED=$(UNIFIED)               builds unified multi-tool binary\n\
+	NOFORCE=$(NOFORCE)               disables force delete -F flag for 'rm' and 'rmdir'\n\
   DEBUG=$(DEBUG)                 builds with debug flags\n\
   INSTALLDIR=$(INSTALLDIR)\n\
 "
