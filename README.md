@@ -5,6 +5,7 @@ A suite of command-line tools for managing the Windows Recycle Bin. Instead of p
 Built with C and the Win32 API using MinGW.
 
 *Co authored with Qwen3.6 and Qwen4 locally*
+
 ---
 
 ## 🏗️ Building the Project
@@ -30,8 +31,10 @@ make UNIFIED=1
 ### Build Flags
 | Flag | Meaning |
 |------|---------|
+| `UNIFIED=1` | Build unified single binary. |
 | `INTERACTIVE=1` | Enable interactive mode (`-I`) for `undo`. |
 | `LEAVE_INLINE=1` | Keep the TUI visible after exiting inline mode (default: clear the TUI). |
+| `NOFORCE=1` | disable `-F` (Permanent delete) flag for `rm` and `rmdir`. |
 
 ```bash
 make INTERACTIVE=1 LEAVE_INLINE=1
@@ -88,6 +91,7 @@ Moves one or more files (and directories with `-r`) to the Recycle Bin. Mimics B
 | `-i` | Always prompt before removing each file |
 | `-f` | Never prompt; ignore nonexistent files |
 | `-r`, `-R` | Recurse into directories |
+| `-F` |  Permanent delete (bypass Recycle Bin) `build time optional` |
 | `-h`, `--help` | Show help and exit |
 
 **Examples**
@@ -111,7 +115,7 @@ Removes directories by moving them to the Recycle Bin. Supports recursive parent
 | Flag | Meaning |
 |------|---------|
 | `-p` | Remove the directory and all empty ancestors up to the root |
-| `-F` | Permanent delete (bypass Recycle Bin) |
+| `-F` | Permanent delete (bypass Recycle Bin) `build time optional` |
 | `--ignore-fail-on-non-empty` | Do not error on non-empty directories; silently skip |
 | `-h`, `--help` | Show help and exit |
 
